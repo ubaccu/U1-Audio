@@ -1,0 +1,67 @@
+name: U1 Audio beta package
+on:
+  push:
+    branches: ['feature/multilingual-web']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test original audio backend
+        run: python3 audio/test_audio.py
+      - name: Check Python and embedded JavaScript
+        run: |
+          python3 -m py_compile audio/u1-audio.py
+          python3 - <<'PY'
+          import ast
+          from pathlib import Path
+          tree = ast.parse(Path('audio/u1-audio.py').read_text())
+          web = next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'WEB' for t in n.targets))
+          Path('/tmp/u1-audio-web.js').write_text(web.split('<script>', 1)[1].split('</script>', 1)[0])
+          PY
+          node --check /tmp/u1-audio-web.js
+      - name: Install official Bespok3D builder (pinned revision)
+        run: npm install --no-audit --no-fund github:Bespok3d/b3-builder#cbd9fa107cb82699603d4f1f3e7884b514c5e1e6
+      - name: Stage beta package
+        run: |
+          mkdir -p stage/files/bin stage/doc
+          install -m 755 audio/u1-audio.py stage/files/bin/u1-audio
+          cp audio/README.md stage/doc/README.md
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          m = json.loads(Path('audio/bespok3d.json').read_text())
+          m.update(version='0.2.3-beta.1', channel='beta', publisher='PLACEHOLDER')
+          m['source'] = 'https://github.com/ubaccu/U1-Audio'
+          Path('stage/manifest.json').write_text(json.dumps(m, indent=2))
+          PY
+      - name: Build with official CLI
+        run: npx --no-install b3-builder build --source stage --out dist --atom-repo ubaccu/U1-Audio --unit plugin
+      - name: Verify package payload
+        run: |
+          python3 - <<'PY'
+          import json, hashlib, zipfile
+          from pathlib import Path
+          package = Path('dist/u1-audio-0.2.3-beta.1.b3')
+          with zipfile.ZipFile(package) as z:
+              assert z.testzip() is None
+              m = json.loads(z.read('manifest.json'))
+              assert m['version'] == '0.2.3-beta.1'
+              for entry in m['files']:
+                  assert hashlib.sha256(z.read(entry['path'])).hexdigest() == entry['sha256']
+              assert z.read('files/bin/u1-audio') == Path('audio/u1-audio.py').read_bytes()
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: u1-audio-0.2.3-beta.1
+          path: dist/u1-audio-0.2.3-beta.1.b3
+          if-no-files-found: error
